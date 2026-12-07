@@ -1328,17 +1328,22 @@
     async function resolveOverride(decision) {
       if (overrideLed === null) return;
       decision = { ...decision, led: overrideLed };
-      lastResolvedLed = overrideLed;
+      const led = overrideLed;
+      lastResolvedLed = led;
       overrideLed = null;
       hideLedOverlay();
       try {
-        await fetch('/api/resolve_led', {
+        const res = await fetch('/api/resolve_led', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify(decision),
         });
+        // 409 = already resolved / no longer pending; anything else that failed
+        // means the server is still waiting, so let the next poll re-prompt.
+        if (!res.ok && res.status !== 409) { throw new Error(`HTTP ${res.status}`); }
       } catch (err) {
         console.error('resolve_led failed', err);
+        if (lastResolvedLed === led) { lastResolvedLed = null; }
       }
     }
 
@@ -1351,8 +1356,8 @@
         const h = previewImage.offsetHeight;
         if (!w || !h) return;
         resolveOverride({
-          norm_x: e.offsetX / w,   // horizontal 0-1
-          norm_y: e.offsetY / h,   // vertical   0-1
+          norm_x: Math.min(1, Math.max(0, e.offsetX / w)),   // horizontal 0-1
+          norm_y: Math.min(1, Math.max(0, e.offsetY / h)),   // vertical   0-1
         });
       });
     }

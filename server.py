@@ -595,20 +595,11 @@ def _mapping_thread(config: MappingConfig, stop_event: threading.Event):
 
         RESULT = result
 
-        status = "completed"
-        message = "Capture finished"
-        current = config.led_count
+        final = {"status": "completed", "message": "Capture finished",
+                 "current": config.led_count}
         if result.stopped:
-            status = "stopped"
-            message = "Capture stopped"
-            current = len(result.entries)
-
-        _update_state(
-            status=status,
-            message=message,
-            finished_at=time.time(),
-            current=current,
-        )
+            final = {"status": "stopped", "message": "Capture stopped",
+                     "current": len(result.entries)}
 
     except (MappingError, Exception) as exc:  # pylint: disable=broad-except
 
@@ -619,22 +610,23 @@ def _mapping_thread(config: MappingConfig, stop_event: threading.Event):
             with STATE_LOCK:
                 entries = list(LIVE_POINTS)
             RESULT = MappingResult(entries=entries, stopped=True)
-            _update_state(
-                status="stopped",
-                message="Capture stopped",
-                finished_at=time.time(),
-                current=len(entries),
-            )
+            final = {"status": "stopped", "message": "Capture stopped",
+                     "current": len(entries)}
         else:
             RESULT = None
-            _update_state(status="error", message=str(exc), finished_at=time.time())
+            final = {"status": "error", "message": str(exc)}
     finally:
+        # Release run-owned globals BEFORE publishing the terminal status:
+        # /api/map only accepts a new run once the status is terminal, so doing
+        # it the other way round could clobber the next run's camera lock,
+        # active config and stop event.
         stop_event.clear()
         with _ACTIVE_CONFIG_LOCK:
             _ACTIVE_CONFIG = None
         global _MAPPING_CAMERA
         with _cam_mgr_lock:
             _MAPPING_CAMERA = None
+    _update_state(finished_at=time.time(), **final)
 
 
 @app.post("/api/map")
@@ -671,17 +663,35 @@ def start_mapping(req: MapRequest):
 
     mapping_data = req.model_dump()
     camera_index = mapping_data["camera_index"]
-    global _MAPPING_CAMERA
+    global _MAPPING_CAMERA, _ACTIVE_CONFIG
     # Claim the camera before acquiring the manager so no concurrent preview
     # request for another index can swap it out in between.
     with _cam_mgr_lock:
         _MAPPING_CAMERA = camera_index
     try:
-        mgr = _get_cam_mgr(camera_index)
-    except RuntimeError:
-        mgr = None
+        _launch_mapping(req, mapping_data, camera_index)
+    except BaseException as exc:
+        # Launch failed before the worker thread could take ownership: do not
+        # leave the server stuck in "starting" with the camera locked.
         with _cam_mgr_lock:
             _MAPPING_CAMERA = None
+        with _ACTIVE_CONFIG_LOCK:
+            _ACTIVE_CONFIG = None
+        _update_state(status="error", message=f"Failed to start: {exc}",
+                      finished_at=time.time())
+        raise
+    return {"ok": True}
+
+
+def _launch_mapping(req: MapRequest, mapping_data: dict, camera_index: int) -> None:
+    """Build the MappingConfig and start the worker thread."""
+    global _ACTIVE_CONFIG
+    try:
+        mgr = _get_cam_mgr(camera_index)
+    except RuntimeError:
+        # Fall back to run_mapping opening its own handle. The camera stays
+        # claimed (_MAPPING_CAMERA) so previews cannot switch to another index.
+        mgr = None
     if mgr is not None:
         # Stateful closure that always waits for a frame newer than the last
         # one it returned, so stale/repeated frames never reach the mapper.
@@ -713,7 +723,6 @@ def start_mapping(req: MapRequest):
     mapping_data["wled_retry_fn"] = _wled_retry_fn
     config = MappingConfig(**mapping_data)
 
-    global _ACTIVE_CONFIG
     with _ACTIVE_CONFIG_LOCK:
         _ACTIVE_CONFIG = config
 
@@ -722,8 +731,6 @@ def start_mapping(req: MapRequest):
     )
 
     thread.start()
-
-    return {"ok": True}
 
 
 @app.get("/api/status")
@@ -841,12 +848,14 @@ def _mjpeg_frames(mgr: "CameraManager", target_width: int, frame_processor=None)
         last_seq = current_seq
         stale_since = None
 
+        # Process at native resolution (before downscaling) so the mask's blur
+        # matches what the mapper and Auto-brightness measure.
+        if frame_processor is not None:
+            frame = frame_processor(frame)
         h, w = frame.shape[:2]
         if w != target_width:
             scale = target_width / max(1, w)
             frame = cv2.resize(frame, (target_width, max(1, int(h * scale))))
-        if frame_processor is not None:
-            frame = frame_processor(frame)
         ok, encoded = cv2.imencode(".jpg", frame, [cv2.IMWRITE_JPEG_QUALITY, 80])
         if not ok:
             continue
