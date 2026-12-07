@@ -2,110 +2,647 @@
 <html lang="en">
 <head>
   <meta charset="utf-8">
-  <title>WLED Mapping Viewer</title>
-  <style>
-    body { margin: 0; font-family: Arial, sans-serif; background: #0f1115; color: #f1f1f1; }
-    #layout { display: flex; flex-direction: column; min-height: 100vh; }
-    #controls { display: flex; flex-direction: column; gap: 12px; padding: 16px; background: #151821; box-shadow: 0 2px 4px rgba(0,0,0,0.2); }
-    .control-row { display: flex; flex-wrap: wrap; gap: 12px; align-items: center; }
-    button, .field { background: #1f2430; color: #f1f1f1; border: 1px solid #2d3240; padding: 6px 12px; cursor: pointer; font-size: 0.9rem; }
-    button:hover { background: #2b3242; }
-    .field { display: flex; align-items: center; gap: 8px; cursor: default; }
-    .field input[type=number], .field select, .field input[type=range] { width: 110px; background: #0f1115; border: 1px solid #2d3240; color: #f1f1f1; padding: 4px 6px; }
-    .field select { appearance: none; -moz-appearance: none; -webkit-appearance: none; }
-    .step-control { display: flex; align-items: center; gap: 8px; }
-    .step-control input[type=range] { width: 160px; padding: 0; }
-    .step-control input[type=number] { width: 70px; }
-    .hidden { display: none !important; }
-    #panels { display: flex; flex: 1; gap: 16px; padding: 16px; box-sizing: border-box; }
-    .panel { flex: 1; background: #11141d; border: 1px solid #1f2430; padding: 12px; box-sizing: border-box; display: flex; flex-direction: column; gap: 12px; }
-    .panel-head { display: flex; align-items: center; gap: 12px; }
-    .panel h2 { margin: 0; font-size: 1rem; color: #dbe3ff; }
-    .canvas-wrap { flex: 1; position: relative; background: #08090d; border: 1px solid #232938; display: flex; justify-content: center; align-items: center; }
-    .camera-preview-wrap { flex: 1; position: relative; background: #08090d; border: 1px solid #232938; display: flex; justify-content: center; align-items: center; min-height: 220px; }
-    #cameraPreview { max-width: 100%; max-height: 100%; object-fit: contain; display: block; }
-    #previewStatus { font-size: 0.85rem; color: #b5bcc9; }
-    canvas { width: 100%; height: 100%; }
-    #status { font-size: 0.9rem; color: #b5bcc9; }
-    #summary { font-size: 0.9rem; color: #ced6f3; }
-    @media (max-width: 1100px) { #panels { flex-direction: column; } }
-  </style>
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <meta http-equiv="X-UA-Compatible" content="IE=edge" />
   <meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate" />
   <meta http-equiv="Pragma" content="no-cache" />
   <meta http-equiv="Expires" content="0" />
-  <meta charset="utf-8" />
-  <meta name="referrer" content="same-origin" />
   <meta name="color-scheme" content="dark" />
+  <title>WLED Mapper</title>
+  <style>
+    :root {
+      --bg:           #090a0e;
+      --surface:      #0f1118;
+      --surface2:     #171a25;
+      --border:       #1e2133;
+      --border2:      #282c3f;
+      --text:         #dde2f0;
+      --text-dim:     #6e7898;
+      --text-muted:   #3a3f58;
+      --primary:      #4a5cf7;
+      --primary-h:    #5c6ef9;
+      --danger:       #e84040;
+      --danger-bg:    #1f0c0c;
+      --warn:         #f5a623;
+      --warn-bg:      #1f1408;
+      --radius:       7px;
+      --radius-sm:    4px;
+      --sidebar-w:    310px;
+    }
+
+    *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+
+    body {
+      font-family: system-ui, -apple-system, 'Segoe UI', sans-serif;
+      font-size: 13px;
+      background: var(--bg);
+      color: var(--text);
+      height: 100vh;
+      overflow: hidden;
+    }
+
+    /* ── Root layout ─────────────────────────── */
+    #layout {
+      display: flex;
+      height: 100vh;
+      overflow: hidden;
+    }
+
+    /* ── Sidebar ────────────────────────────── */
+    #sidebar {
+      width: var(--sidebar-w);
+      min-width: var(--sidebar-w);
+      background: var(--surface);
+      border-right: 1px solid var(--border);
+      display: flex;
+      flex-direction: column;
+      overflow: hidden;
+    }
+
+    #sidebar-header {
+      padding: 13px 15px 11px;
+      border-bottom: 1px solid var(--border);
+      flex-shrink: 0;
+    }
+    #sidebar-header h1 {
+      font-size: 0.95rem;
+      font-weight: 700;
+      color: var(--text);
+      letter-spacing: 0.03em;
+    }
+    #sidebar-header p {
+      font-size: 0.72rem;
+      color: var(--text-dim);
+      margin-top: 2px;
+    }
+
+    #sidebar-scroll {
+      flex: 1;
+      overflow-y: auto;
+      overflow-x: hidden;
+      padding-bottom: 16px;
+    }
+    #sidebar-scroll::-webkit-scrollbar { width: 3px; }
+    #sidebar-scroll::-webkit-scrollbar-thumb { background: var(--border2); border-radius: 2px; }
+
+    .sb-section {
+      padding: 10px 13px;
+      border-bottom: 1px solid var(--border);
+    }
+    .sb-section:last-child { border-bottom: none; }
+
+    .sb-title {
+      font-size: 0.67rem;
+      font-weight: 700;
+      letter-spacing: 0.09em;
+      text-transform: uppercase;
+      color: var(--text-muted);
+      margin-bottom: 9px;
+    }
+
+    .sb-row {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      margin-bottom: 6px;
+    }
+    .sb-row:last-child { margin-bottom: 0; }
+
+    .sb-lbl {
+      font-size: 0.8rem;
+      color: var(--text-dim);
+      white-space: nowrap;
+      min-width: 78px;
+    }
+
+    /* ── Inputs ─────────────────────────────── */
+    input[type=text],
+    input[type=number],
+    select {
+      background: var(--surface2);
+      border: 1px solid var(--border2);
+      color: var(--text);
+      border-radius: var(--radius-sm);
+      padding: 5px 7px;
+      font-size: 0.8rem;
+      font-family: inherit;
+      outline: none;
+      width: 100%;
+      min-width: 0;
+    }
+    input[type=text]:focus,
+    input[type=number]:focus,
+    select:focus { border-color: var(--primary); }
+
+    select {
+      appearance: none;
+      -webkit-appearance: none;
+      background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='6'%3E%3Cpath d='M0 0l5 6 5-6z' fill='%236e7898'/%3E%3C/svg%3E");
+      background-repeat: no-repeat;
+      background-position: right 7px center;
+      padding-right: 22px;
+    }
+
+    input[type=range] {
+      -webkit-appearance: none;
+      appearance: none;
+      width: 100%;
+      height: 4px;
+      background: var(--border2);
+      border-radius: 2px;
+      outline: none;
+      cursor: pointer;
+      padding: 0;
+    }
+    input[type=range]::-webkit-slider-thumb {
+      -webkit-appearance: none;
+      width: 13px;
+      height: 13px;
+      border-radius: 50%;
+      background: var(--primary);
+      cursor: pointer;
+    }
+
+    input[type=checkbox] {
+      accent-color: var(--primary);
+      width: 13px;
+      height: 13px;
+      cursor: pointer;
+      flex-shrink: 0;
+    }
+
+    /* ── Buttons ─────────────────────────────── */
+    button {
+      font-family: inherit;
+      font-size: 0.8rem;
+      border-radius: var(--radius-sm);
+      border: 1px solid transparent;
+      padding: 5px 10px;
+      cursor: pointer;
+      white-space: nowrap;
+      transition: background 0.1s;
+    }
+    .btn-ghost {
+      background: var(--surface2);
+      border-color: var(--border2);
+      color: var(--text-dim);
+    }
+    .btn-ghost:hover { background: var(--border2); color: var(--text); }
+
+    .btn-primary {
+      background: var(--primary);
+      border-color: var(--primary);
+      color: #fff;
+      font-weight: 600;
+    }
+    .btn-primary:hover { background: var(--primary-h); }
+
+    .btn-danger {
+      background: var(--danger-bg);
+      border-color: var(--danger);
+      color: #ffaaaa;
+    }
+    .btn-danger:hover { background: #2e0e0e; }
+
+    .btn-warn {
+      background: var(--warn-bg);
+      border-color: var(--warn);
+      color: #fde68a;
+    }
+    .btn-warn:hover { background: #2c1b0a; }
+
+    button:disabled,
+    input:disabled,
+    select:disabled { opacity: 0.38; cursor: not-allowed; }
+
+    .sb-full-btn {
+      width: 100%;
+      padding: 7px 10px;
+      font-size: 0.82rem;
+      margin-bottom: 5px;
+    }
+    .sb-full-btn:last-of-type { margin-bottom: 0; }
+
+    .sb-pair {
+      display: flex;
+      gap: 5px;
+      margin-bottom: 5px;
+    }
+    .sb-pair button { flex: 1; }
+
+    /* ── Brightness slider ───────────────────── */
+    .bright-header {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      margin-bottom: 4px;
+    }
+    .bright-header .sb-lbl { flex: 1; }
+    #minBrightVal {
+      font-size: 0.78rem;
+      color: var(--text-dim);
+      min-width: 22px;
+      text-align: right;
+    }
+    .bright-slider-row {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      margin-bottom: 6px;
+    }
+    .bright-slider-row input[type=range] { flex: 1; }
+
+    /* ── Step row ────────────────────────────── */
+    .step-wrap {
+      display: flex;
+      align-items: center;
+      gap: 5px;
+      flex: 1;
+      min-width: 0;
+    }
+    .step-wrap input[type=range] { flex: 1; }
+    .step-wrap input[type=number] { width: 50px; flex-shrink: 0; }
+    #stepValue { font-size: 0.78rem; color: var(--text-dim); min-width: 20px; text-align: right; }
+
+    /* ── Timing row ──────────────────────────── */
+    .timing-row {
+      display: flex;
+      gap: 5px;
+      margin-bottom: 6px;
+    }
+    .timing-col { flex: 1; display: flex; flex-direction: column; gap: 3px; }
+    .timing-lbl { font-size: 0.7rem; color: var(--text-dim); }
+
+    /* ── Status / summary ────────────────────── */
+    #status {
+      font-size: 0.78rem;
+      color: var(--text-dim);
+      min-height: 15px;
+      margin-top: 5px;
+      line-height: 1.4;
+    }
+    #summary {
+      font-size: 0.78rem;
+      color: #b8c4f0;
+      min-height: 15px;
+      margin-top: 5px;
+      line-height: 1.4;
+    }
+
+    /* ── Main area ───────────────────────────── */
+    #main {
+      flex: 1;
+      display: flex;
+      flex-direction: column;
+      overflow: hidden;
+      min-width: 0;
+    }
+
+    #panels {
+      flex: 1;
+      display: flex;
+      gap: 8px;
+      padding: 8px;
+      overflow: hidden;
+    }
+
+    /* ── Panel ───────────────────────────────── */
+    .panel {
+      flex: 1;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      display: flex;
+      flex-direction: column;
+      overflow: hidden;
+      min-width: 0;
+    }
+
+    .panel-head {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      padding: 7px 11px;
+      background: var(--bg);
+      border-bottom: 1px solid var(--border);
+      flex-shrink: 0;
+    }
+    .panel-head h2 {
+      font-size: 0.72rem;
+      font-weight: 700;
+      letter-spacing: 0.08em;
+      text-transform: uppercase;
+      color: #8090c0;
+      flex: 1;
+    }
+    .panel-head label {
+      display: flex;
+      align-items: center;
+      gap: 5px;
+      font-size: 0.78rem;
+      color: var(--text-dim);
+      cursor: pointer;
+      white-space: nowrap;
+    }
+    .panel-head button {
+      font-size: 0.72rem;
+      padding: 3px 8px;
+    }
+    #previewStatus {
+      font-size: 0.75rem;
+      color: var(--text-dim);
+    }
+
+    /* ── Canvas panels ───────────────────────── */
+    .canvas-wrap {
+      flex: 1;
+      position: relative;
+      background: #05060a;
+      overflow: hidden;
+      cursor: grab;
+      user-select: none;
+    }
+    .canvas-wrap.pz-dragging { cursor: grabbing; }
+
+    canvas {
+      position: absolute;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+    }
+
+    /* ── Camera preview panel ────────────────── */
+    .camera-preview-wrap {
+      flex: 1;
+      position: relative;
+      background: #05060a;
+      display: flex;
+      justify-content: center;
+      align-items: center;
+      overflow: hidden;
+    }
+    #cameraPreview {
+      max-width: 100%;
+      max-height: 100%;
+      object-fit: contain;
+      display: block;
+    }
+    #cameraPreview.override-active { cursor: crosshair; }
+
+    /* ── LED override overlay ────────────────── */
+    #ledOverlay {
+      display: none;
+      position: absolute;
+      inset: 0;
+      z-index: 10;
+      pointer-events: none;
+    }
+    #ledOverlayBar {
+      position: absolute;
+      bottom: 0; left: 0; right: 0;
+      background: rgba(6,4,4,0.94);
+      border-top: 1px solid var(--danger);
+      padding: 7px 12px;
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      font-size: 0.8rem;
+      pointer-events: all;
+    }
+    #ledOverlayMsg { flex: 1; color: #fca5a5; }
+    #skipOnceBtn {
+      background: #7f1d1d;
+      border: 1px solid #ef4444;
+      color: #fca5a5;
+      padding: 4px 12px;
+      cursor: pointer;
+      font-size: 0.8rem;
+      border-radius: var(--radius-sm);
+    }
+    #skipOnceBtn:hover { background: #991b1b; }
+
+    /* ── Info tooltip icon ───────────────────── */
+    .tip-icon {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      width: 14px;
+      height: 14px;
+      border-radius: 50%;
+      background: var(--border2);
+      color: var(--text-dim);
+      font-size: 0.65rem;
+      font-weight: 700;
+      font-style: normal;
+      cursor: help;
+      flex-shrink: 0;
+      user-select: none;
+      line-height: 1;
+      vertical-align: middle;
+      transition: background 0.1s, color 0.1s;
+    }
+    .tip-icon:hover { background: var(--primary); color: #fff; }
+
+    #tipFloat {
+      position: fixed;
+      z-index: 9999;
+      background: #1b1e2e;
+      border: 1px solid var(--border2);
+      border-radius: var(--radius-sm);
+      padding: 8px 11px;
+      font-size: 0.77rem;
+      color: var(--text);
+      line-height: 1.5;
+      max-width: 250px;
+      pointer-events: none;
+      display: none;
+      box-shadow: 0 4px 16px rgba(0,0,0,0.5);
+      white-space: normal;
+    }
+
+    /* ── Utility ─────────────────────────────── */
+    .hidden { display: none !important; }
+
+    @media (max-width: 860px) {
+      #panels { flex-direction: column; }
+    }
+  </style>
 </head>
 <body>
   <div id="layout">
-    <div id="controls">
-      <div class="control-row">
-        <label class="field">Host <input id="hostInput" type="text" placeholder="http://wled.local" style="width:200px"></label>
-        <label class="field">LEDs <input id="countInput" type="number" min="1" step="1" value="150"></label>
-        <label class="field">Camera
-          <select id="cameraSelect">
-            <option value="" disabled selected>Scanning...</option>
-          </select>
-          <input id="cameraManualInput" type="number" min="0" step="1" value="0" class="hidden" title="Enter camera index manually when scanning is unavailable">
-        </label>
-        <button id="cameraScanBtn" type="button">Scan Cameras</button>
-        <label class="field">Segment <input id="segmentInput" type="number" min="0" step="1" value="0"></label>
-        <label class="field">Frames/LED <input id="framesInput" type="number" min="1" step="1" value="5"></label>
-        <label class="field">Transition (ms) <input id="transitionInput" type="number" min="0" max="65000" step="50" value="0"></label>
-        <label class="field">Min Bright <input id="minBrightInput" type="number" min="1" step="1" value="30"></label>
-        <label class="field"><input id="skipDimToggle" type="checkbox"> Skip dim LEDs</label>
-        <label class="field">Prelight (s) <input id="prelightInput" type="number" min="0" step="0.05" value="0.3"></label>
-        <label class="field">Capture (s) <input id="captureInput" type="number" min="0" step="0.05" value="0.6"></label>
-        <label class="field">Postlight (s) <input id="postlightInput" type="number" min="0" step="0.05" value="0.2"></label>
-        <button id="startBtn">Start Mapping</button>
-        <button id="stopBtn" disabled>Stop Mapping</button>
-        <button id="reloadBtn">Reload CSV</button>
-        <span id="status"></span>
+
+    <!-- ════════════ SIDEBAR ════════════ -->
+    <div id="sidebar">
+      <div id="sidebar-header">
+        <h1>WLED Mapper</h1>
+        <p>LED position mapping tool</p>
       </div>
-      <div class="control-row">
-        <label class="field step-field">Step
-          <div class="step-control">
-            <input id="stepSlider" type="range" min="1" max="80" step="1" value="10">
-            <input id="stepNumber" type="number" min="1" max="80" step="1" value="10">
-            <span id="stepValue">10</span>
+      <div id="sidebar-scroll">
+
+        <!-- Device -->
+        <div class="sb-section">
+          <div class="sb-title">Device</div>
+          <div class="sb-row">
+            <span class="sb-lbl">Host</span>
+            <input id="hostInput" type="text" placeholder="wled.local or 192.168.x.x">
           </div>
-        </label>
-        <label class="field">Width <input id="widthInput" type="number" min="1" step="1" placeholder="auto"></label>
-        <label class="field">Height <input id="heightInput" type="number" min="1" step="1" placeholder="auto"></label>
-        <button id="generateBtn">Generate ledmap.json</button>
-        <button id="generateGapsBtn">Download 2D gaps</button>
-      </div>
-      <div class="control-row">
-        <span id="summary"></span>
-      </div>
-    </div>
-    <div id="panels">
-      <div class="panel preview-panel">
-        <div class="panel-head">
-          <h2>Camera Preview</h2>
-          <button id="previewRefreshBtn" type="button">Refresh Preview</button>
-          <span id="previewStatus"></span>
+          <div class="sb-row">
+            <span class="sb-lbl">LED Count</span>
+            <input id="countInput" type="number" min="1" step="1" value="150">
+          </div>
+          <div class="sb-row">
+            <span class="sb-lbl">Segment</span>
+            <input id="segmentInput" type="number" min="0" step="1" value="0">
+          </div>
+          <div class="sb-row">
+            <span class="sb-lbl">Camera</span>
+            <select id="cameraSelect" style="flex:1">
+              <option value="" disabled selected>Scanning...</option>
+            </select>
+            <input id="cameraManualInput" type="number" min="0" step="1" value="0" class="hidden" title="Enter camera index manually">
+          </div>
+          <div class="sb-row">
+            <span class="sb-lbl"></span>
+            <button id="cameraScanBtn" type="button" class="btn-ghost" style="flex:1">Scan Cameras</button>
+          </div>
         </div>
-        <div class="camera-preview-wrap">
-          <img id="cameraPreview" alt="Camera preview" />
+
+        <!-- Capture -->
+        <div class="sb-section">
+          <div class="sb-title">Capture</div>
+          <div class="sb-row">
+            <span class="sb-lbl">Frames / LED</span>
+            <i class="tip-icon" data-tip="Camera frames captured while each LED is lit. The brightest 40% are averaged for the final position. More frames = more stable result, but slower mapping.">i</i>
+            <input id="framesInput" type="number" min="1" step="1" value="5">
+          </div>
+          <div class="sb-row">
+            <span class="sb-lbl">Transition (ms)</span>
+            <i class="tip-icon" data-tip="WLED's built-in crossfade time when switching LEDs. Keep at 0 for instant switching. If you increase this, also increase the Capture delay so the LED is fully on before sampling.">i</i>
+            <input id="transitionInput" type="number" min="0" max="65000" step="50" value="0">
+          </div>
+
+          <div class="bright-header">
+            <span class="sb-lbl">Brightness Threshold</span>
+            <span id="minBrightVal">200</span>
+          </div>
+          <div class="bright-slider-row">
+            <input id="minBrightSlider" type="range" min="0" max="255" step="1" value="200">
+            <button id="autoBrightBtn" type="button" class="btn-ghost" title="Set to peak brightness + 10">Auto</button>
+          </div>
+
+          <div class="sb-row">
+            <label style="display:flex;align-items:center;gap:6px;color:var(--text-dim);cursor:pointer;font-size:0.8rem">
+              <input id="skipDimToggle" type="checkbox"> Auto-Skip dim LEDs
+            </label>
+          </div>
+
+          <div class="timing-row">
+            <div class="timing-col">
+              <span class="timing-lbl">Prelight (ms)<i class="tip-icon" data-tip="Wait before lighting each LED, giving the strip time to settle after the previous state change. Also used as the delay between retry attempts.">i</i></span>
+              <input id="prelightInput" type="number" min="0" step="10" value="80">
+            </div>
+            <div class="timing-col">
+              <span class="timing-lbl">Capture (ms)<i class="tip-icon" data-tip="Wait after turning on the LED, before the camera starts grabbing frames. The LED needs to reach full brightness and the camera exposure must stabilise. Increase this if detections are inconsistent.">i</i></span>
+              <input id="captureInput" type="number" min="0" step="10" value="200">
+            </div>
+            <div class="timing-col">
+              <span class="timing-lbl">Postlight (ms)<i class="tip-icon" data-tip="Short pause after capture is done, while the LED is still on. Prevents hammering WLED with the next command immediately after sampling. Can usually stay low.">i</i></span>
+              <input id="postlightInput" type="number" min="0" step="10" value="20">
+            </div>
+          </div>
         </div>
-      </div>
-      <div class="panel">
-        <div class="panel-head">
-          <h2>Camera Space</h2>
-          <label class="field"><input id="wireToggle" type="checkbox"> Wire LEDs (in order)</label>
+
+        <!-- Actions -->
+        <div class="sb-section">
+          <div class="sb-title">Actions</div>
+          <button id="startBtn" class="btn-primary sb-full-btn">▶ Start Mapping</button>
+          <button id="stopBtn" class="btn-danger sb-full-btn" disabled>■ Stop Mapping</button>
+          <button id="retryWledBtn" class="btn-warn sb-full-btn" style="display:none">⟳ Retry WLED</button>
+          <button id="reloadBtn" class="btn-ghost sb-full-btn">↺ Reload CSV</button>
+          <div id="status"></div>
         </div>
-        <div class="canvas-wrap"><canvas id="sourceCanvas" width="640" height="640"></canvas></div>
-      </div>
-      <div class="panel">
-        <h2>Grid Preview</h2>
-        <div class="canvas-wrap"><canvas id="gridCanvas" width="640" height="640"></canvas></div>
-      </div>
-    </div>
-  </div>
+
+        <!-- Grid -->
+        <div class="sb-section">
+          <div class="sb-title">Grid</div>
+          <div class="sb-row">
+            <span class="sb-lbl">Step</span>
+            <i class="tip-icon" data-tip="Controls grid resolution. Camera coordinates are divided into cells of this size — smaller step = finer grid with more cells, larger step = coarser grid. Overridden per-axis when Width or Height are set explicitly.">i</i>
+            <div class="step-wrap">
+              <input id="stepSlider" type="range" min="1" max="80" step="1" value="10">
+              <input id="stepNumber" type="number" min="1" max="80" step="1" value="10">
+              <span id="stepValue">10</span>
+            </div>
+          </div>
+          <div class="sb-row">
+            <span class="sb-lbl">Width</span>
+            <input id="widthInput" type="number" min="1" step="1" placeholder="auto">
+          </div>
+          <div class="sb-row">
+            <span class="sb-lbl">Height</span>
+            <input id="heightInput" type="number" min="1" step="1" placeholder="auto">
+          </div>
+          <div class="sb-pair" style="margin-top:6px">
+            <button id="generateBtn" class="btn-ghost">Generate ledmap</button>
+            <button id="generateGapsBtn" class="btn-ghost">Download gaps</button>
+          </div>
+          <div id="summary"></div>
+        </div>
+
+      </div><!-- /sidebar-scroll -->
+    </div><!-- /sidebar -->
+
+    <!-- ════════════ MAIN PANELS ════════════ -->
+    <div id="main">
+      <div id="panels">
+
+        <!-- Camera Preview -->
+        <div class="panel preview-panel" style="flex:1.5">
+          <div class="panel-head">
+            <h2>Camera Preview</h2>
+            <label><input id="showMaskToggle" type="checkbox" checked> Show Mask</label>
+            <span id="previewStatus"></span>
+          </div>
+          <div class="camera-preview-wrap">
+            <img id="cameraPreview" alt="Camera preview" />
+            <div id="ledOverlay">
+              <div id="ledOverlayBar">
+                <span id="ledOverlayMsg">LED not detected</span>
+                <button id="skipOnceBtn" type="button">Skip Once</button>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Stacked: Camera Space + Grid Preview -->
+        <div style="flex:1;display:flex;flex-direction:column;gap:8px;min-width:0;overflow:hidden">
+
+          <!-- Camera Space -->
+          <div class="panel" style="flex:1">
+            <div class="panel-head">
+              <h2>Camera Space</h2>
+              <label><input id="wireToggle" type="checkbox" checked> Wire LEDs</label>
+              <button id="resetSourceBtn" type="button" class="btn-ghost">Reset View</button>
+            </div>
+            <div class="canvas-wrap"><canvas id="sourceCanvas" width="640" height="640"></canvas></div>
+          </div>
+
+          <!-- Grid Preview -->
+          <div class="panel" style="flex:1">
+            <div class="panel-head">
+              <h2>Grid Preview</h2>
+              <button id="resetGridBtn" type="button" class="btn-ghost">Reset View</button>
+            </div>
+            <div class="canvas-wrap"><canvas id="gridCanvas" width="640" height="640"></canvas></div>
+          </div>
+
+        </div>
+
+      </div><!-- /panels -->
+    </div><!-- /main -->
+
+  </div><!-- /layout -->
+  <div id="tipFloat"></div>
 
   <script>
     const csvCandidates = ["/data/mapping.csv", "data/mapping.csv", "../data/mapping.csv", "./data/mapping.csv"];    
@@ -119,6 +656,15 @@
     const wireToggle = document.getElementById('wireToggle');
     const statusEl = document.getElementById('status');
     const summaryEl = document.getElementById('summary');
+    function normaliseHost(raw) {
+      const s = (raw || '').trim();
+      if (!s) return '';
+      // Already has a scheme
+      if (/^https?:\/\//i.test(s)) return s.replace(/\/+$/, '');
+      // Bare IP or hostname — prepend http://
+      return 'http://' + s.replace(/\/+$/, '');
+    }
+
     const hostInput = document.getElementById('hostInput');
     const countInput = document.getElementById('countInput');
     const cameraSelect = document.getElementById('cameraSelect');
@@ -130,7 +676,9 @@
     const captureInput = document.getElementById('captureInput');
     const postlightInput = document.getElementById('postlightInput');
     const transitionInput = document.getElementById('transitionInput');
-    const minBrightInput = document.getElementById('minBrightInput');
+    const minBrightSlider = document.getElementById('minBrightSlider');
+    const minBrightVal = document.getElementById('minBrightVal');
+    const showMaskToggle = document.getElementById('showMaskToggle');
     const skipDimToggle = document.getElementById('skipDimToggle');
     const stepSlider = document.getElementById('stepSlider');
     const stepNumber = document.getElementById('stepNumber');
@@ -139,21 +687,87 @@
     const heightInput = document.getElementById('heightInput');
     const previewImage = document.getElementById('cameraPreview');
     const previewStatus = document.getElementById('previewStatus');
-    const previewRefreshBtn = document.getElementById('previewRefreshBtn');
+    const ledOverlay = document.getElementById('ledOverlay');
+    const ledOverlayMsg = document.getElementById('ledOverlayMsg');
+    const skipOnceBtn = document.getElementById('skipOnceBtn');
     const startBtn = document.getElementById('startBtn');
     const stopBtn = document.getElementById('stopBtn');
+    const retryWledBtn = document.getElementById('retryWledBtn');
 
-    let sourcePoints = [];
+    let sourceRawPoints = [];
     let currentGrid = null;
     let liveRawPoints = [];
     let liveModeActive = false;
     let livePointsCursor = -1;
     let liveFetchPending = false;
-    const PREVIEW_REFRESH_INTERVAL = 1000;
-    let previewLoopTimer = null;
-    let previewLoading = false;
-    let previewPaused = false;
+    let previewStreamIndex = null; // camera index currently being streamed
+    let previewStreamUrl = null;   // full URL of the active stream (includes mask params)
     let conversionTimer = null;
+
+    // ── Pan / zoom ─────────────────────────────────────────────────────────────
+    // ctx-based: canvas resolution tracks container×DPR, pan/zoom applied during render
+    function makePanZoom(canvas, resetBtn, onRedraw) {
+      const dpr = window.devicePixelRatio || 1;
+      let tx = 0, ty = 0, scale = 1;
+      let logW = 0, logH = 0;
+      let dragging = false, startX = 0, startY = 0, startTx = 0, startTy = 0;
+      const wrap = canvas.parentElement;
+
+      function getTransform() { return { tx, ty, scale, logW, logH, dpr }; }
+      function reset() { tx = 0; ty = 0; scale = 1; onRedraw(); }
+
+      // Resize canvas to match container at full DPR resolution
+      const ro = new ResizeObserver(entries => {
+        for (const e of entries) {
+          const w = e.contentRect.width, h = e.contentRect.height;
+          if (!w || !h || (w === logW && h === logH)) continue;
+          logW = w; logH = h;
+          canvas.width  = Math.round(w * dpr);
+          canvas.height = Math.round(h * dpr);
+          onRedraw();
+        }
+      });
+      ro.observe(wrap);
+
+      wrap.addEventListener('wheel', e => {
+        e.preventDefault();
+        const r = wrap.getBoundingClientRect();
+        const mx = e.clientX - r.left, my = e.clientY - r.top;
+        const factor = e.deltaY < 0 ? 1.15 : 1 / 1.15;
+        const ns = Math.max(0.1, Math.min(30, scale * factor));
+        tx = mx - (mx - tx) * (ns / scale);
+        ty = my - (my - ty) * (ns / scale);
+        scale = ns;
+        onRedraw();
+      }, { passive: false });
+
+      wrap.addEventListener('mousedown', e => {
+        if (e.button !== 0) return;
+        dragging = true; startX = e.clientX; startY = e.clientY; startTx = tx; startTy = ty;
+        wrap.classList.add('pz-dragging');
+        e.preventDefault();
+      });
+
+      window.addEventListener('mousemove', e => {
+        if (!dragging) return;
+        tx = startTx + (e.clientX - startX);
+        ty = startTy + (e.clientY - startY);
+        onRedraw();
+      });
+
+      window.addEventListener('mouseup', () => {
+        if (!dragging) return;
+        dragging = false;
+        wrap.classList.remove('pz-dragging');
+      });
+
+      if (resetBtn) resetBtn.addEventListener('click', reset);
+      return { getTransform, reset };
+    }
+
+    const sourcePZ = makePanZoom(sourceCanvas, document.getElementById('resetSourceBtn'), () => renderSource());
+    const gridPZ   = makePanZoom(gridCanvas,   document.getElementById('resetGridBtn'),   () => renderGrid());
+    // ───────────────────────────────────────────────────────────────────────────
 
     function formatLedMapText(map, width, height) {
       const lines = ['{"map":', '  ['];
@@ -203,14 +817,28 @@
       return 0;
     }
 
+    // Camera index of a mapping run that is currently in progress (or null).
+    // Only that camera may be streamed while a run is active.
+    async function getActiveMappingCamera() {
+      try {
+        const res = await fetch('/api/status', { cache: 'no-store' });
+        if (!res.ok) return null;
+        const st = await res.json();
+        const busy = ['running', 'starting', 'waiting_input', 'wled_timeout'].includes(st.status);
+        return busy && Number.isInteger(st.camera_index) ? st.camera_index : null;
+      } catch (_) { return null; }
+    }
+
     async function refreshCameraList() {
       if (!cameraSelect) { return; }
+      // Stop the stream first — scanning opens cameras and concurrent access crashes OpenCV
+      stopPreviewStream();
       const previousValue = cameraSelect.value;
       cameraSelect.disabled = true;
       cameraSelect.innerHTML = '<option value="" disabled>Scanning...</option>';
-      previewStatus.textContent = 'Scanning cameras...';
       cameraSelect.classList.remove('hidden');
       if (cameraManualInput) { cameraManualInput.classList.add('hidden'); }
+      previewStatus.textContent = 'Scanning cameras...';
       try {
         const res = await fetch('/api/cameras?max_index=12', { cache: 'no-store' });
         if (!res.ok) { throw new Error('Camera scan failed'); }
@@ -224,106 +852,99 @@
           cameraSelect.appendChild(option);
           cameraSelect.value = '';
           cameraSelect.disabled = true;
-          previewStatus.textContent = 'No cameras detected – enter an index manually';
-          if (previewImage) { previewImage.removeAttribute('src'); }
+          cameraSelect.classList.remove('hidden');
           if (cameraManualInput) { cameraManualInput.classList.remove('hidden'); }
+          previewStatus.textContent = 'No cameras detected – enter an index manually';
           return;
         }
         const frag = document.createDocumentFragment();
         cameras.forEach(cam => {
           const option = document.createElement('option');
           option.value = String(cam.index);
-          option.textContent = `Camera ${cam.index}`;
+          if (cam.available === false) {
+            option.textContent = `Camera ${cam.index} (unavailable)`;
+            option.disabled = true;
+          } else {
+            option.textContent = `Camera ${cam.index}`;
+          }
           frag.appendChild(option);
         });
         cameraSelect.appendChild(frag);
-        const retained = cameras.find(cam => String(cam.index) === previousValue);
-        cameraSelect.value = retained ? String(retained.index) : String(cameras[0].index);
-        cameraSelect.disabled = false;
-        previewStatus.textContent = '';
+        const availableCameras = cameras.filter(cam => cam.available !== false);
+        const activeIdx = await getActiveMappingCamera();
+        const active = activeIdx === null ? null : cameras.find(cam => cam.index === activeIdx);
+        const retained = availableCameras.find(cam => String(cam.index) === previousValue);
+        const defaultCam = active || retained || availableCameras[0];
+        cameraSelect.value = defaultCam ? String(defaultCam.index) : '';
+        cameraSelect.disabled = !defaultCam;
+        cameraSelect.classList.remove('hidden');
         if (cameraManualInput) {
           cameraManualInput.classList.add('hidden');
           cameraManualInput.value = cameraSelect.value || '0';
         }
-        await refreshPreview();
+        previewStatus.textContent = '';
+        previewStreamIndex = null;
+        startPreviewStream();
       } catch (err) {
-        cameraSelect.innerHTML = '';
-        const option = document.createElement('option');
-        option.value = '';
-        option.textContent = 'Scan failed';
-        cameraSelect.appendChild(option);
+        cameraSelect.innerHTML = '<option value="" disabled selected>Scan failed</option>';
         cameraSelect.value = '';
-        cameraSelect.disabled = true;
+        cameraSelect.disabled = false; // allow retry via the scan button
+        cameraSelect.classList.remove('hidden');
+        if (cameraManualInput) { cameraManualInput.classList.add('hidden'); }
         previewStatus.textContent = err && err.message ? err.message : 'Camera scan failed';
-        if (previewImage) { previewImage.removeAttribute('src'); }
-        if (cameraManualInput) { cameraManualInput.classList.remove('hidden'); }
-        cameraSelect.classList.add('hidden');
-      } finally {
-        startPreviewLoop();
       }
     }
 
-    async function refreshPreview(force = false) {
+    function buildStreamUrl(index) {
+      const threshold = minBrightSlider ? Number(minBrightSlider.value) : 200;
+      if (showMaskToggle && showMaskToggle.checked) {
+        return `/api/camera_mask_stream/${index}?width=640&threshold=${threshold}`;
+      }
+      return `/api/camera_stream/${index}?width=640`;
+    }
+
+    function startPreviewStream() {
       if (!previewImage) { return; }
       const selectVisible = cameraSelect && !cameraSelect.classList.contains('hidden');
       if (selectVisible && cameraSelect.value === '') {
         previewStatus.textContent = 'Select a camera to preview';
         previewImage.removeAttribute('src');
+        previewStreamIndex = null;
+        previewStreamUrl = null;
         return;
       }
       const manualVisible = cameraManualInput && !cameraManualInput.classList.contains('hidden');
       if (manualVisible && (!cameraManualInput.value && cameraManualInput.value !== '0')) {
         previewStatus.textContent = 'Enter a camera index';
         previewImage.removeAttribute('src');
+        previewStreamIndex = null;
+        previewStreamUrl = null;
         return;
       }
       const index = getSelectedCameraIndex();
       if (Number.isNaN(index)) { return; }
-      if (previewLoading && !force) { return; }
-      previewLoading = true;
-      previewStatus.textContent = 'Loading preview...';
-      const cacheBust = Date.now();
-      const url = `/api/camera_preview/${index}?width=640&_=${cacheBust}`;
-      return new Promise(resolve => {
-        const finish = (message) => {
-          previewLoading = false;
-          if (message !== undefined) {
-            previewStatus.textContent = message;
-          }
-          resolve();
-        };
-        previewImage.onload = () => {
-          finish('');
-        };
-        previewImage.onerror = () => {
-          finish('Preview failed');
-        };
-        previewImage.src = url;
-      });
+      const url = buildStreamUrl(index);
+      if (previewStreamUrl === url) { return; } // already streaming this exact URL
+      previewStreamIndex = index;
+      previewStreamUrl = url;
+      previewStatus.textContent = '';
+      // Reconnect if the stream ends naturally (e.g. server-side pump recovery)
+      previewImage.onload = () => { previewStatus.textContent = ''; };
+      previewImage.onerror = () => {
+        previewStreamIndex = null;
+        previewStreamUrl = null;
+        setTimeout(() => startPreviewStream(), 1500);
+      };
+      previewImage.src = url;
     }
 
-    function startPreviewLoop() {
-      if (previewLoopTimer || previewPaused) { return; }
-      previewLoopTimer = setInterval(() => { refreshPreview(); }, PREVIEW_REFRESH_INTERVAL);
-      refreshPreview();
-    }
-
-    function stopPreviewLoop() {
-      if (!previewLoopTimer) { return; }
-      clearInterval(previewLoopTimer);
-      previewLoopTimer = null;
-    }
-
-    function pausePreview(message) {
-      previewPaused = true;
-      stopPreviewLoop();
-      if (previewImage) { previewImage.removeAttribute('src'); }
-      previewStatus.textContent = message || 'Camera in use during mapping';
-    }
-
-    function resumePreview() {
-      previewPaused = false;
-      startPreviewLoop();
+    function stopPreviewStream() {
+      if (!previewImage) { return; }
+      previewImage.onload = null;
+      previewImage.onerror = null;
+      previewImage.removeAttribute('src');
+      previewStreamIndex = null;
+      previewStreamUrl = null;
     }
 
     function getStepValue() {
@@ -351,8 +972,8 @@
         points.sort((a, b) => (a.led ?? 0) - (b.led ?? 0));
         liveRawPoints = liveRawPoints.concat(points);
         livePointsCursor = liveRawPoints[liveRawPoints.length - 1].led ?? livePointsCursor;
-        sourcePoints = scaleSourcePoints(liveRawPoints);
-        renderSource(sourcePoints);
+        sourceRawPoints = liveRawPoints;
+        renderSource();
         scheduleConversion(500);
       } catch (err) {
         console.warn('Live point fetch failed', err);
@@ -361,7 +982,7 @@
       }
     }
 
-    function scaleSourcePoints(data) {
+    function scaleSourcePoints(data, W, H) {
       if (!data.length) return [];
       const minX = Math.min(...data.map(d => d.x));
       const maxX = Math.max(...data.map(d => d.x));
@@ -370,46 +991,43 @@
       const padding = 40;
       const spanX = Math.max(maxX - minX, 1);
       const spanY = Math.max(maxY - minY, 1);
-      const scale = Math.min((sourceCanvas.width - padding * 2) / spanX, (sourceCanvas.height - padding * 2) / spanY);
-      const offsetX = padding + (sourceCanvas.width - padding * 2 - spanX * scale) / 2;
-      const offsetY = padding + (sourceCanvas.height - padding * 2 - spanY * scale) / 2;
+      const s = Math.min((W - padding * 2) / spanX, (H - padding * 2) / spanY);
+      const offsetX = padding + (W - padding * 2 - spanX * s) / 2;
+      const offsetY = padding + (H - padding * 2 - spanY * s) / 2;
       return data.map(item => ({
         led: item.led, brightness: item.brightness,
-        x: offsetX + (item.x - minX) * scale,
-        y: offsetY + (item.y - minY) * scale,
+        x: offsetX + (item.x - minX) * s,
+        y: offsetY + (item.y - minY) * s,
       }));
     }
 
-    function renderSource(points) {
+    function renderSource() {
+      const { tx, ty, scale, logW, logH, dpr } = sourcePZ.getTransform();
+      if (!logW || !logH) return;
+      sourceCtx.save();
+      sourceCtx.scale(dpr, dpr);
       sourceCtx.fillStyle = '#08090d';
-      sourceCtx.fillRect(0, 0, sourceCanvas.width, sourceCanvas.height);
-      sourceCtx.strokeStyle = '#1f2430';
-      sourceCtx.strokeRect(0, 0, sourceCanvas.width, sourceCanvas.height);
+      sourceCtx.fillRect(0, 0, logW, logH);
 
-      if (!points.length) {
+      if (!sourceRawPoints.length) {
         sourceCtx.fillStyle = '#888';
         sourceCtx.font = '14px Arial';
         sourceCtx.textAlign = 'center';
         sourceCtx.textBaseline = 'middle';
-        sourceCtx.fillText('No CSV data loaded', sourceCanvas.width / 2, sourceCanvas.height / 2);
+        sourceCtx.fillText('No CSV data loaded', logW / 2, logH / 2);
+        sourceCtx.restore();
         return;
       }
 
-      sourceCtx.font = '11px Arial';
+      const points = scaleSourcePoints(sourceRawPoints, logW, logH);
+      sourceCtx.translate(tx, ty);
+      sourceCtx.scale(scale, scale);
       sourceCtx.textAlign = 'center';
       sourceCtx.textBaseline = 'middle';
-      points.forEach(p => {
-        sourceCtx.beginPath();
-        sourceCtx.fillStyle = '#3b82f6';
-        sourceCtx.arc(p.x, p.y, pointRadius, 0, Math.PI * 2);
-        sourceCtx.fill();
-        sourceCtx.fillStyle = '#f1f1f1';
-        sourceCtx.fillText(String(p.led), p.x, p.y);
-      });
 
+      // 1. Draw wire line first (behind everything)
       if (wireToggle && wireToggle.checked && points.length > 1) {
         const ordered = points.slice().sort((a, b) => a.led - b.led);
-        sourceCtx.save();
         sourceCtx.strokeStyle = '#ef4444';
         sourceCtx.lineWidth = 2;
         sourceCtx.beginPath();
@@ -418,46 +1036,86 @@
           sourceCtx.lineTo(ordered[i].x, ordered[i].y);
         }
         sourceCtx.stroke();
-        sourceCtx.restore();
       }
+
+      // 2. Draw dots and labels on top
+      sourceCtx.font = `${Math.max(6, Math.round(pointRadius * 1.2))}px Arial`;
+      points.forEach(p => {
+        sourceCtx.beginPath();
+        sourceCtx.fillStyle = '#3b82f6';
+        sourceCtx.arc(p.x, p.y, pointRadius, 0, Math.PI * 2);
+        sourceCtx.fill();
+        sourceCtx.fillStyle = '#f1f1f1';
+        sourceCtx.fillText(String(p.led), p.x, p.y);
+      });
+      sourceCtx.restore();
     }
 
-    function renderGrid(grid) {
+    function renderGrid() {
+      const { tx, ty, scale, logW, logH, dpr } = gridPZ.getTransform();
+      if (!logW || !logH) return;
+      gridCtx.save();
+      gridCtx.scale(dpr, dpr);
       gridCtx.fillStyle = '#08090d';
-      gridCtx.fillRect(0, 0, gridCanvas.width, gridCanvas.height);
-      gridCtx.strokeStyle = '#1f2430';
-      gridCtx.strokeRect(0, 0, gridCanvas.width, gridCanvas.height);
-      if (!grid) {
+      gridCtx.fillRect(0, 0, logW, logH);
+
+      if (!currentGrid) {
         gridCtx.fillStyle = '#888';
         gridCtx.font = '14px Arial';
         gridCtx.textAlign = 'center';
         gridCtx.textBaseline = 'middle';
-        gridCtx.fillText('No grid produced', gridCanvas.width / 2, gridCanvas.height / 2);
+        gridCtx.fillText('No grid produced', logW / 2, logH / 2);
+        gridCtx.restore();
         return;
       }
+
       const padding = 40;
-      const cellSize = Math.min((gridCanvas.width - padding * 2) / grid.width, (gridCanvas.height - padding * 2) / grid.height);
-      const startX = (gridCanvas.width - cellSize * grid.width) / 2;
-      const startY = (gridCanvas.height - cellSize * grid.height) / 2;
-      gridCtx.font = '11px Arial';
+      const cellSize = Math.min((logW - padding * 2) / currentGrid.width, (logH - padding * 2) / currentGrid.height);
+      const startX = (logW - cellSize * currentGrid.width) / 2;
+      const startY = (logH - cellSize * currentGrid.height) / 2;
+      gridCtx.translate(tx, ty);
+      gridCtx.scale(scale, scale);
       gridCtx.textAlign = 'center';
       gridCtx.textBaseline = 'middle';
-      for (let row = 0; row < grid.height; row += 1) {
-        for (let col = 0; col < grid.width; col += 1) {
-          const idx = row * grid.width + col;
-          const led = grid.map[idx];
+      gridCtx.font = `${Math.max(6, Math.min(Math.round(cellSize * 0.55), 11))}px Arial`;
+
+      // Pass 1: fill LED cells (full cell, no inset gap)
+      for (let row = 0; row < currentGrid.height; row += 1) {
+        for (let col = 0; col < currentGrid.width; col += 1) {
+          const led = currentGrid.map[row * currentGrid.width + col];
+          if (led !== -1) {
+            const x = startX + col * cellSize;
+            const y = startY + row * cellSize;
+            gridCtx.fillStyle = '#2563eb';
+            gridCtx.fillRect(x, y, cellSize, cellSize);
+          }
+        }
+      }
+
+      // Pass 2: grid lines on top of fills
+      gridCtx.strokeStyle = '#1f2430';
+      gridCtx.lineWidth = 1;
+      for (let row = 0; row < currentGrid.height; row += 1) {
+        for (let col = 0; col < currentGrid.width; col += 1) {
           const x = startX + col * cellSize;
           const y = startY + row * cellSize;
-          gridCtx.strokeStyle = '#1f2430';
           gridCtx.strokeRect(x, y, cellSize, cellSize);
+        }
+      }
+
+      // Pass 3: labels on top of everything
+      gridCtx.fillStyle = '#f8fafc';
+      for (let row = 0; row < currentGrid.height; row += 1) {
+        for (let col = 0; col < currentGrid.width; col += 1) {
+          const led = currentGrid.map[row * currentGrid.width + col];
           if (led !== -1) {
-            gridCtx.fillStyle = '#2563eb';
-            gridCtx.fillRect(x + 1, y + 1, cellSize - 2, cellSize - 2);
-            gridCtx.fillStyle = '#f8fafc';
+            const x = startX + col * cellSize;
+            const y = startY + row * cellSize;
             gridCtx.fillText(String(led), x + cellSize / 2, y + cellSize / 2);
           }
         }
       }
+      gridCtx.restore();
     }
 
     function updateSummary(grid) {
@@ -473,14 +1131,22 @@
       try {
         const text = await fetchFirst(csvCandidates);
         const raw = parseCsv(text);
-        sourcePoints = scaleSourcePoints(raw);
-        renderSource(sourcePoints);
+        if (!raw.length) throw new Error('no-data');
+        sourceRawPoints = raw;
+        renderSource();
         statusEl.textContent = `CSV loaded (${raw.length} rows)`;
         await applyConversion();
       } catch (err) {
-        sourcePoints = [];
-        renderSource(sourcePoints);
-        statusEl.textContent = err.message || 'Failed to load CSV';
+        sourceRawPoints = [];
+        renderSource();
+        currentGrid = null;
+        renderGrid();
+        updateSummary(null);
+        if (err.message !== 'no-data' && err.message !== 'mapping.csv not found') {
+          statusEl.textContent = err.message || 'Failed to load CSV';
+        } else {
+          statusEl.textContent = 'No mapping data yet — run capture first';
+        }
       }
     }
 
@@ -494,16 +1160,21 @@
       if (!silent) { statusEl.textContent = 'Converting...'; }
       try {
         const res = await fetch('/api/convert', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) });
+        if (res.status === 404) {
+          currentGrid = null; renderGrid(); updateSummary(null);
+          if (!silent) { statusEl.textContent = 'No mapping data yet — run capture first'; }
+          return;
+        }
         if (!res.ok) throw new Error('Convert failed');
         const data = await res.json();
         currentGrid = { map: data.map, width: data.width, height: data.height };
-        renderGrid(currentGrid);
+        renderGrid();
         updateSummary(currentGrid);
         if (!silent) { statusEl.textContent = `Ready (${currentGrid.width}x${currentGrid.height})`; }
       } catch (err) {
         if (!silent) {
           currentGrid = null;
-          renderGrid(null);
+          renderGrid();
           updateSummary(null);
           statusEl.textContent = err.message || 'Conversion failed';
         } else {
@@ -521,27 +1192,51 @@
 
     // Mapping controls
     let pollTimer = null;
+    const devicePanelInputs = [
+      'hostInput', 'countInput', 'segmentInput', 'cameraSelect', 'cameraManualInput', 'cameraScanBtn',
+      'autoBrightBtn',
+    ].map(id => document.getElementById(id)).filter(Boolean);
+
+    let mappingActive = false;
+
     function setMappingRunning(running) {
+      mappingActive = running;
       if (startBtn) { startBtn.disabled = running; }
       if (stopBtn) { stopBtn.disabled = !running; }
+      if (!running && retryWledBtn) { retryWledBtn.style.display = 'none'; }
+      devicePanelInputs.forEach(el => { el.disabled = running; });
+    }
+
+    async function pushConfigUpdate(fields) {
+      if (!mappingActive) return;
+      try {
+        await fetch('/api/update_config', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(fields),
+        });
+      } catch (_) { /* best-effort, ignore network errors */ }
     }
 
     async function startMapping() {
+      lastResolvedLed = null;
+      overrideLed = null;
       liveRawPoints = [];
       livePointsCursor = -1;
       liveModeActive = true;
-      renderSource([]);
+      sourceRawPoints = [];
+      renderSource();
       const payload = {
-        host: hostInput.value || 'http://wled.local',
+        host: normaliseHost(hostInput.value) || 'http://wled.local',
         led_count: Number(countInput.value) || 1,
         camera_index: getSelectedCameraIndex(),
         frames_per_led: Number(framesInput.value) || 5,
-        min_brightness: Number(minBrightInput.value) || 30,
+        min_brightness: minBrightSlider ? Number(minBrightSlider.value) : 200,
         segment_index: Number(segmentInput.value) || 0,
         transition_ms: Number(transitionInput.value) || 0,
-        prelight_delay: Number(prelightInput.value) || 0,
-        capture_delay: Number(captureInput.value) || 0,
-        postlight_delay: Number(postlightInput.value) || 0,
+        prelight_delay: (Number(prelightInput.value) || 0) / 1000,
+        capture_delay: (Number(captureInput.value) || 0) / 1000,
+        postlight_delay: (Number(postlightInput.value) || 0) / 1000,
         skip_dim_leds: !!(skipDimToggle && skipDimToggle.checked),
       };
       statusEl.textContent = 'Starting mapping...';
@@ -549,7 +1244,6 @@
         setMappingRunning(true);
         const res = await fetch('/api/map', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) });
         if (!res.ok) throw new Error('Failed to start mapping');
-        pausePreview('Camera in use during mapping');
         fetchLivePoints().catch(() => {});
         // Poll status
         if (pollTimer) { clearInterval(pollTimer); }
@@ -560,18 +1254,34 @@
             const st = await sres.json();
             const cur = st.current ?? 0;
             const tot = st.total ?? 0;
-            statusEl.textContent = `${st.message || st.status} ${cur}/${tot}`;
-            const capturing = st.status === 'running' || st.status === 'starting';
-            liveModeActive = capturing;
-            if (capturing) {
-              pausePreview('Camera in use during mapping');
-              await fetchLivePoints();
+
+            if (st.status === 'waiting_input') {
+              const led = st.waiting_led ?? cur;
+              statusEl.textContent = `Waiting for input — LED ${led} not detected`;
+              showLedOverlay(led);
+              if (retryWledBtn) { retryWledBtn.style.display = 'none'; }
+              liveModeActive = false;
+            } else if (st.status === 'wled_timeout') {
+              hideLedOverlay();
+              statusEl.textContent = st.message || 'WLED not responding – click Retry after fixing the device';
+              if (retryWledBtn) { retryWledBtn.style.display = 'inline-block'; }
+              liveModeActive = false;
+            } else {
+              hideLedOverlay();
+              if (retryWledBtn) { retryWledBtn.style.display = 'none'; }
+              statusEl.textContent = `${st.message || st.status} ${cur}/${tot}`;
+              const capturing = st.status === 'running' || st.status === 'starting';
+              liveModeActive = capturing;
+              if (capturing) {
+                await fetchLivePoints();
+              }
             }
+
             if (st.status === 'completed' || st.status === 'error' || st.status === 'stopped') {
               clearInterval(pollTimer);
               pollTimer = null;
               liveModeActive = false;
-              resumePreview();
+              hideLedOverlay();
               setMappingRunning(false);
               if (st.status === 'completed') {
                 // Auto-reload CSV once done
@@ -589,9 +1299,73 @@
         liveModeActive = false;
         liveRawPoints = [];
         livePointsCursor = -1;
-        resumePreview();
         setMappingRunning(false);
       }
+    }
+
+    // ── Manual override overlay ──────────────────────────────────────────────
+
+    let waitingForOverride = false;
+    let overrideLed = null;        // LED the visible prompt is for
+    let lastResolvedLed = null;    // LED we already answered (ignore stale polls)
+
+    function showLedOverlay(led) {
+      if (!ledOverlay) return;
+      if (led === lastResolvedLed) return; // poll raced our answer; server is already moving on
+      overrideLed = led;
+      if (ledOverlayMsg) ledOverlayMsg.textContent = `LED ${led} not detected – click image to place manually`;
+      ledOverlay.style.display = 'block';
+      if (previewImage) previewImage.classList.add('override-active');
+      waitingForOverride = true;
+    }
+
+    function hideLedOverlay() {
+      if (ledOverlay) ledOverlay.style.display = 'none';
+      if (previewImage) previewImage.classList.remove('override-active');
+      waitingForOverride = false;
+    }
+
+    async function resolveOverride(decision) {
+      if (overrideLed === null) return;
+      decision = { ...decision, led: overrideLed };
+      const led = overrideLed;
+      lastResolvedLed = led;
+      overrideLed = null;
+      hideLedOverlay();
+      try {
+        const res = await fetch('/api/resolve_led', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(decision),
+        });
+        // 409 = already resolved / no longer pending; anything else that failed
+        // means the server is still waiting, so let the next poll re-prompt.
+        if (!res.ok && res.status !== 409) { throw new Error(`HTTP ${res.status}`); }
+      } catch (err) {
+        console.error('resolve_led failed', err);
+        if (lastResolvedLed === led) { lastResolvedLed = null; }
+      }
+    }
+
+    // Click directly on the camera img — offsetX/offsetY are always relative
+    // to the element itself, so no bounding-rect math needed.
+    if (previewImage) {
+      previewImage.addEventListener('click', e => {
+        if (!waitingForOverride) return;
+        const w = previewImage.offsetWidth;
+        const h = previewImage.offsetHeight;
+        if (!w || !h) return;
+        resolveOverride({
+          norm_x: Math.min(1, Math.max(0, e.offsetX / w)),   // horizontal 0-1
+          norm_y: Math.min(1, Math.max(0, e.offsetY / h)),   // vertical   0-1
+        });
+      });
+    }
+    if (skipOnceBtn) {
+      skipOnceBtn.addEventListener('click', e => {
+        e.stopPropagation();
+        resolveOverride({ skip: true });
+      });
     }
 
     async function stopMapping() {
@@ -652,12 +1426,73 @@
       }
       downloadGaps();
     });
-    if (wireToggle) { wireToggle.addEventListener('change', () => renderSource(sourcePoints)); }
+    if (wireToggle) { wireToggle.addEventListener('change', () => renderSource()); }
     if (cameraScanBtn) { cameraScanBtn.addEventListener('click', () => { refreshCameraList(); }); }
-    if (cameraSelect) { cameraSelect.addEventListener('change', () => { refreshPreview(true); startPreviewLoop(); }); }
-    if (cameraManualInput) { cameraManualInput.addEventListener('change', () => { refreshPreview(true); startPreviewLoop(); }); }
-    if (previewRefreshBtn) { previewRefreshBtn.addEventListener('click', () => { refreshPreview(true); }); }
+    if (cameraSelect) { cameraSelect.addEventListener('change', () => { previewStreamUrl = null; previewStreamIndex = null; startPreviewStream(); }); }
+    if (cameraManualInput) { cameraManualInput.addEventListener('change', () => { previewStreamUrl = null; previewStreamIndex = null; startPreviewStream(); }); }
+
+    // Min Bright slider — update display value; reconnect mask stream after user stops dragging
+    let _maskDebounce = null;
+    if (minBrightSlider && minBrightVal) {
+      const syncMinBright = () => { minBrightVal.textContent = minBrightSlider.value; };
+      syncMinBright();
+      window.addEventListener('load', syncMinBright);
+      minBrightSlider.addEventListener('input', () => {
+        minBrightVal.textContent = minBrightSlider.value;
+        if (showMaskToggle && showMaskToggle.checked) {
+          clearTimeout(_maskDebounce);
+          _maskDebounce = setTimeout(() => { previewStreamUrl = null; startPreviewStream(); }, 400);
+        }
+      });
+    }
+    // Auto-brightness button — samples peak brightness and sets slider to peak + 2
+    const autoBrightBtn = document.getElementById('autoBrightBtn');
+    if (autoBrightBtn && minBrightSlider && minBrightVal) {
+      autoBrightBtn.addEventListener('click', async () => {
+        const idx = getSelectedCameraIndex();
+        autoBrightBtn.disabled = true;
+        autoBrightBtn.textContent = '…';
+        try {
+          const res = await fetch(`/api/camera_peak_brightness/${idx}`, { cache: 'no-store' });
+          if (!res.ok) throw new Error('No frame available');
+          const data = await res.json();
+          const newVal = data.peak + 10;
+          if (newVal > 255) {
+            alert('Image is too bright — turn down your lights or adjust camera exposure before mapping.');
+          } else {
+            minBrightSlider.value = newVal;
+            minBrightVal.textContent = newVal;
+            if (showMaskToggle && showMaskToggle.checked) {
+              previewStreamUrl = null;
+              startPreviewStream();
+            }
+          }
+        } catch (err) {
+          alert('Could not read brightness: ' + err.message);
+        } finally {
+          autoBrightBtn.disabled = false;
+          autoBrightBtn.textContent = 'Auto';
+        }
+      });
+    }
+
+    // Show Mask toggle — immediately switch stream type
+    if (showMaskToggle) {
+      showMaskToggle.addEventListener('change', () => { previewStreamUrl = null; startPreviewStream(); });
+    }
     if (stopBtn) { stopBtn.addEventListener('click', stopMapping); }
+    if (retryWledBtn) {
+      retryWledBtn.addEventListener('click', async () => {
+        retryWledBtn.disabled = true;
+        try {
+          await fetch('/api/retry_wled', { method: 'POST' });
+        } catch (err) {
+          console.error('retry_wled failed', err);
+        } finally {
+          retryWledBtn.disabled = false;
+        }
+      });
+    }
     if (stepSlider && stepNumber && stepValue) {
       const syncFromSlider = () => {
         stepNumber.value = stepSlider.value;
@@ -681,23 +1516,53 @@
     }
     if (widthInput) { widthInput.addEventListener('input', () => { scheduleConversion(400); }); }
     if (heightInput) { heightInput.addEventListener('input', () => { scheduleConversion(400); }); }
-    if (stepSlider && stepValue) {
-      stepValue.textContent = stepSlider.value;
-      stepSlider.addEventListener('input', () => {
-        stepValue.textContent = stepSlider.value;
-        scheduleConversion(200);
-      });
-    }
-    if (widthInput) { widthInput.addEventListener('input', () => { scheduleConversion(400); }); }
-    if (heightInput) { heightInput.addEventListener('input', () => { scheduleConversion(400); }); }
     document.addEventListener('visibilitychange', () => {
-      if (document.hidden) { stopPreviewLoop(); }
-      else { startPreviewLoop(); }
+      if (document.hidden) { stopPreviewStream(); }
+      else { startPreviewStream(); }
     });
+
+    // ── Live config updates during mapping ───────────────────────────
+    const liveConfigFields = [
+      { el: framesInput,    key: 'frames_per_led',  parse: v => parseInt(v)   || 1   },
+      { el: transitionInput,key: 'transition_ms',   parse: v => parseInt(v)   || 0   },
+      { el: prelightInput,  key: 'prelight_delay',  parse: v => (parseFloat(v) || 0) / 1000 },
+      { el: captureInput,   key: 'capture_delay',   parse: v => (parseFloat(v) || 0) / 1000 },
+      { el: postlightInput, key: 'postlight_delay', parse: v => (parseFloat(v) || 0) / 1000 },
+      { el: minBrightSlider,key: 'min_brightness',  parse: v => parseInt(v)          },
+      { el: skipDimToggle,  key: 'skip_dim_leds',   parse: (_, el) => el.checked     },
+    ];
+    liveConfigFields.forEach(({ el, key, parse }) => {
+      if (!el) return;
+      const evt = el.type === 'checkbox' ? 'change' : 'change';
+      el.addEventListener(evt, () => pushConfigUpdate({ [key]: parse(el.value, el) }));
+    });
+
+    // ── Floating info tooltips ────────────────────────────────────────
+    (function () {
+      const float = document.getElementById('tipFloat');
+      document.querySelectorAll('.tip-icon').forEach(icon => {
+        icon.addEventListener('mouseenter', () => {
+          const text = icon.dataset.tip;
+          if (!text || !float) return;
+          float.textContent = text;
+          float.style.display = 'block';
+          const r = icon.getBoundingClientRect();
+          const fw = float.offsetWidth, fh = float.offsetHeight;
+          let left = r.right + 10;
+          let top  = r.top + r.height / 2 - fh / 2;
+          if (left + fw > window.innerWidth  - 8) left = r.left - fw - 10;
+          if (top < 8) top = 8;
+          if (top + fh > window.innerHeight - 8) top = window.innerHeight - fh - 8;
+          float.style.left = left + 'px';
+          float.style.top  = top  + 'px';
+        });
+        icon.addEventListener('mouseleave', () => { if (float) float.style.display = 'none'; });
+      });
+    })();
 
     refreshCameraList();
     loadCsv();
-    renderGrid(null);
+    renderGrid();
   </script>
 </body>
 </html>

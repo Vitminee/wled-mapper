@@ -49,6 +49,16 @@ class MappingConfig:
     timeout: float = 3.0
     sleep_every: int = 25
     cooldown: float = 2.0
+    # Optional shared frame source: callable () -> np.ndarray | None
+    # When provided, the mapping skips opening its own camera.
+    frame_source: Optional[Callable[[], Optional[Any]]] = None
+    # Optional callback invoked when a LED cannot be located after all retries.
+    # Receives the LED index; returns (x, y) to place manually, or None to skip.
+    # When None the mapping raises as before.
+    manual_override_fn: Optional[Callable[[int], Optional[Tuple[float, float]]]] = None
+    # Optional callback invoked when a WLED HTTP request fails (timeout/error).
+    # Called with the exception message; returns True to retry, False to abort.
+    wled_retry_fn: Optional[Callable[[str], bool]] = None
 
 
 @dataclass
@@ -151,6 +161,9 @@ def parse_args() -> argparse.Namespace:
 OFF_HEX = "000000"
 ON_HEX = "FFFFFF"
 LED_RETRY_ATTEMPTS = 5
+# Gaussian blur applied before measuring brightness. Shared with the server so
+# the mask preview / Auto-brightness use the same signal the mapper measures.
+DETECTION_BLUR_KERNEL = (9, 9)
 
 
 def build_state_url(host: str) -> str:
@@ -229,14 +242,23 @@ def send_active_led(
 
 
 def collect_brightest_points(
-    cap: cv2.VideoCapture, camera_index: int, frames: int
-) -> Tuple[cv2.VideoCapture, List[Tuple[float, Tuple[int, int]]]]:
+    cap: Optional[cv2.VideoCapture],
+    camera_index: int,
+    frames: int,
+    frame_source: Optional[Callable[[], Optional[Any]]] = None,
+) -> Tuple[Optional[cv2.VideoCapture], List[Tuple[float, Tuple[int, int]]]]:
     readings: List[Tuple[float, Tuple[int, int]]] = []
     current_cap = cap
     for _ in range(frames):
-        current_cap, frame = _read_frame(current_cap, camera_index)
+        if frame_source is not None:
+            frame = frame_source()
+            if frame is None:
+                time.sleep(0.05)
+                continue
+        else:
+            current_cap, frame = _read_frame(current_cap, camera_index)
         gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
-        blurred = cv2.GaussianBlur(gray, (9, 9), 0)
+        blurred = cv2.GaussianBlur(gray, DETECTION_BLUR_KERNEL, 0)
         _, max_val, _, max_loc = cv2.minMaxLoc(blurred)
         readings.append((max_val, max_loc))
         time.sleep(0.05)
@@ -304,24 +326,91 @@ def _read_frame(cap: cv2.VideoCapture, camera_index: int) -> Tuple[cv2.VideoCapt
 
 
 
+def _is_transient_wled_error(exc: requests.RequestException) -> bool:
+    """True for errors a device reset/reconnect can fix (network, timeout, 5xx).
+
+    Configuration mistakes (bad URL, 4xx) are not retryable and must fail the
+    run immediately instead of pausing forever in "WLED not responding".
+    """
+    if isinstance(exc, (requests.ConnectionError, requests.Timeout)):
+        return True
+    if isinstance(exc, requests.HTTPError):
+        status = getattr(exc.response, "status_code", None)
+        return status is None or status >= 500
+    return False
+
+
+def _try_manual_override(
+    config: "MappingConfig",
+    led: int,
+    hook: Optional["ProgressHook"],
+    results: list,
+) -> bool:
+    """Call ``config.manual_override_fn`` when all retries for *led* are exhausted.
+
+    Returns True if the LED was handled (skip or manual placement) so the caller
+    can ``break`` out of the retry loop.  Returns False when no override function
+    is configured, signalling the caller should ``raise`` the original exception.
+    """
+    if config.manual_override_fn is None:
+        return False
+    override = config.manual_override_fn(led)
+    if override is None:
+        LOGGER.info("LED %s skipped via manual override", led)
+        if hook:
+            hook(led, "skipped", {"reason": "manual skip"})
+    else:
+        x_ov, y_ov = override
+        point = {
+            "led": led,
+            "x": round(float(x_ov), 2),
+            "y": round(float(y_ov), 2),
+            "brightness": 0.0,
+        }
+        results.append(point)
+        LOGGER.info("LED %s placed manually at (%s, %s)", led, x_ov, y_ov)
+        if hook:
+            hook(led, "captured", point)
+    return True
+
+
 def run_mapping(
     config: MappingConfig,
     hook: Optional[ProgressHook] = None,
     stop_event: Optional[Event] = None,
 ) -> MappingResult:
     state_url = build_state_url(config.host)
-    cap = _open_camera(config.camera_index)
+    cap = None if config.frame_source else _open_camera(config.camera_index)
     results: List[Dict[str, float]] = []
     stopped = False
+
+    def _wled_call(fn: Callable) -> None:
+        """Call fn(); on RequestException block until wled_retry_fn says retry or abort."""
+        while True:
+            try:
+                fn()
+                return
+            except requests.RequestException as exc:
+                if config.wled_retry_fn is None or not _is_transient_wled_error(exc):
+                    raise
+                if stop_event and stop_event.is_set():
+                    raise
+                LOGGER.warning("WLED request failed: %s – waiting for retry signal", exc)
+                if hook:
+                    hook(-1, "wled_timeout", {"error": str(exc)})
+                should_retry = config.wled_retry_fn(str(exc))
+                if not should_retry:
+                    raise
+
     try:
-        initialize_segment(
+        _wled_call(lambda: initialize_segment(
             state_url,
             config.led_count,
             config.timeout,
             config.segment_index,
             hook,
-        )
-        send_active_led(
+        ))
+        _wled_call(lambda: send_active_led(
             state_url,
             config.led_count,
             None,
@@ -329,7 +418,7 @@ def run_mapping(
             "initial-strip",
             hook,
             segment_index=config.segment_index,
-        )
+        ))
         if config.prelight_delay > 0:
             time.sleep(config.prelight_delay)
         for led in range(config.led_count):
@@ -339,7 +428,7 @@ def run_mapping(
             attempt = 0
             while True:
                 attempt += 1
-                send_active_led(
+                _wled_call(lambda: send_active_led(
                     state_url,
                     config.led_count,
                     led,
@@ -347,11 +436,12 @@ def run_mapping(
                     "highlight",
                     hook,
                     segment_index=config.segment_index,
-                )
+                ))
                 time.sleep(config.capture_delay)
                 try:
                     cap, readings = collect_brightest_points(
-                        cap, config.camera_index, config.frames_per_led
+                        cap, config.camera_index, config.frames_per_led,
+                        frame_source=config.frame_source,
                     )
                     x, y, peak = compute_coordinate(
                         readings, config.top_frame_ratio, config.min_brightness
@@ -390,6 +480,8 @@ def run_mapping(
                             {"attempt": attempt, "max": LED_RETRY_ATTEMPTS, "reason": str(exc)},
                         )
                     if attempt >= LED_RETRY_ATTEMPTS:
+                        if _try_manual_override(config, led, hook, results):
+                            break
                         raise
                     time.sleep(max(config.prelight_delay, 0.05))
                     continue
@@ -408,6 +500,8 @@ def run_mapping(
                             {"attempt": attempt, "max": LED_RETRY_ATTEMPTS, "reason": str(exc)},
                         )
                     if attempt >= LED_RETRY_ATTEMPTS:
+                        if _try_manual_override(config, led, hook, results):
+                            break
                         raise
                     time.sleep(max(config.prelight_delay, 0.05))
                     continue
@@ -421,7 +515,8 @@ def run_mapping(
             if config.sleep_every and (led + 1) % config.sleep_every == 0:
                 time.sleep(config.cooldown)
     finally:
-        cap.release()
+        if cap is not None:
+            cap.release()
         try:
             send_active_led(
                 state_url,
