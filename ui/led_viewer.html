@@ -817,6 +817,18 @@
       return 0;
     }
 
+    // Camera index of a mapping run that is currently in progress (or null).
+    // Only that camera may be streamed while a run is active.
+    async function getActiveMappingCamera() {
+      try {
+        const res = await fetch('/api/status', { cache: 'no-store' });
+        if (!res.ok) return null;
+        const st = await res.json();
+        const busy = ['running', 'starting', 'waiting_input', 'wled_timeout'].includes(st.status);
+        return busy && Number.isInteger(st.camera_index) ? st.camera_index : null;
+      } catch (_) { return null; }
+    }
+
     async function refreshCameraList() {
       if (!cameraSelect) { return; }
       // Stop the stream first — scanning opens cameras and concurrent access crashes OpenCV
@@ -859,8 +871,10 @@
         });
         cameraSelect.appendChild(frag);
         const availableCameras = cameras.filter(cam => cam.available !== false);
+        const activeIdx = await getActiveMappingCamera();
+        const active = activeIdx === null ? null : cameras.find(cam => cam.index === activeIdx);
         const retained = availableCameras.find(cam => String(cam.index) === previousValue);
-        const defaultCam = retained || availableCameras[0];
+        const defaultCam = active || retained || availableCameras[0];
         cameraSelect.value = defaultCam ? String(defaultCam.index) : '';
         cameraSelect.disabled = !defaultCam;
         cameraSelect.classList.remove('hidden');
@@ -1205,6 +1219,8 @@
     }
 
     async function startMapping() {
+      lastResolvedLed = null;
+      overrideLed = null;
       liveRawPoints = [];
       livePointsCursor = -1;
       liveModeActive = true;
@@ -1290,9 +1306,13 @@
     // ── Manual override overlay ──────────────────────────────────────────────
 
     let waitingForOverride = false;
+    let overrideLed = null;        // LED the visible prompt is for
+    let lastResolvedLed = null;    // LED we already answered (ignore stale polls)
 
     function showLedOverlay(led) {
       if (!ledOverlay) return;
+      if (led === lastResolvedLed) return; // poll raced our answer; server is already moving on
+      overrideLed = led;
       if (ledOverlayMsg) ledOverlayMsg.textContent = `LED ${led} not detected – click image to place manually`;
       ledOverlay.style.display = 'block';
       if (previewImage) previewImage.classList.add('override-active');
@@ -1306,6 +1326,10 @@
     }
 
     async function resolveOverride(decision) {
+      if (overrideLed === null) return;
+      decision = { ...decision, led: overrideLed };
+      lastResolvedLed = overrideLed;
+      overrideLed = null;
       hideLedOverlay();
       try {
         await fetch('/api/resolve_led', {
@@ -1482,15 +1506,6 @@
       });
       stepNumber.addEventListener('input', () => {
         syncFromNumber();
-        scheduleConversion(200);
-      });
-    }
-    if (widthInput) { widthInput.addEventListener('input', () => { scheduleConversion(400); }); }
-    if (heightInput) { heightInput.addEventListener('input', () => { scheduleConversion(400); }); }
-    if (stepSlider && stepValue) {
-      stepValue.textContent = stepSlider.value;
-      stepSlider.addEventListener('input', () => {
-        stepValue.textContent = stepSlider.value;
         scheduleConversion(200);
       });
     }

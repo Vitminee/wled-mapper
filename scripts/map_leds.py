@@ -161,6 +161,9 @@ def parse_args() -> argparse.Namespace:
 OFF_HEX = "000000"
 ON_HEX = "FFFFFF"
 LED_RETRY_ATTEMPTS = 5
+# Gaussian blur applied before measuring brightness. Shared with the server so
+# the mask preview / Auto-brightness use the same signal the mapper measures.
+DETECTION_BLUR_KERNEL = (9, 9)
 
 
 def build_state_url(host: str) -> str:
@@ -255,7 +258,7 @@ def collect_brightest_points(
         else:
             current_cap, frame = _read_frame(current_cap, camera_index)
         gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
-        blurred = cv2.GaussianBlur(gray, (9, 9), 0)
+        blurred = cv2.GaussianBlur(gray, DETECTION_BLUR_KERNEL, 0)
         _, max_val, _, max_loc = cv2.minMaxLoc(blurred)
         readings.append((max_val, max_loc))
         time.sleep(0.05)
@@ -323,6 +326,20 @@ def _read_frame(cap: cv2.VideoCapture, camera_index: int) -> Tuple[cv2.VideoCapt
 
 
 
+def _is_transient_wled_error(exc: requests.RequestException) -> bool:
+    """True for errors a device reset/reconnect can fix (network, timeout, 5xx).
+
+    Configuration mistakes (bad URL, 4xx) are not retryable and must fail the
+    run immediately instead of pausing forever in "WLED not responding".
+    """
+    if isinstance(exc, (requests.ConnectionError, requests.Timeout)):
+        return True
+    if isinstance(exc, requests.HTTPError):
+        status = getattr(exc.response, "status_code", None)
+        return status is None or status >= 500
+    return False
+
+
 def _try_manual_override(
     config: "MappingConfig",
     led: int,
@@ -374,7 +391,7 @@ def run_mapping(
                 fn()
                 return
             except requests.RequestException as exc:
-                if config.wled_retry_fn is None:
+                if config.wled_retry_fn is None or not _is_transient_wled_error(exc):
                     raise
                 if stop_event and stop_event.is_set():
                     raise

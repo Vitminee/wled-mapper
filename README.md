@@ -162,7 +162,7 @@ Export options:
 
 ---
 
-## CLI usage (UNTESTED SINCE LAST UPDATE, MIGHT BE BROKEN)
+## CLI usage
 
 Run mapping directly:
 

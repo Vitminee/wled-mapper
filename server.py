@@ -16,9 +16,10 @@ from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import RedirectResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel
+from pydantic import BaseModel, Field, field_validator
 
 from scripts.map_leds import (
+    DETECTION_BLUR_KERNEL,
     MappingConfig,
     MappingError,
     MappingResult,
@@ -66,30 +67,40 @@ class MapRequest(BaseModel):
 
     host: str
 
-    led_count: int
+    led_count: int = Field(ge=1)
 
-    camera_index: int = 0
-    segment_index: int = 0
-    transition_ms: int = 0
+    camera_index: int = Field(default=0, ge=0)
+    segment_index: int = Field(default=0, ge=0)
+    transition_ms: int = Field(default=0, ge=0)
 
-    prelight_delay: float = 0.3
+    prelight_delay: float = Field(default=0.3, ge=0)
 
-    capture_delay: float = 0.6
+    capture_delay: float = Field(default=0.6, ge=0)
 
-    postlight_delay: float = 0.2
+    postlight_delay: float = Field(default=0.2, ge=0)
 
-    frames_per_led: int = 5
+    frames_per_led: int = Field(default=5, ge=1)
 
-    top_frame_ratio: float = 0.4
+    top_frame_ratio: float = Field(default=0.4, gt=0, le=1)
 
-    min_brightness: float = 200.0
+    min_brightness: float = Field(default=200.0, ge=0, le=255)
     skip_dim_leds: bool = False
 
-    timeout: float = 3.0
+    timeout: float = Field(default=3.0, gt=0)
 
-    sleep_every: int = 25
+    sleep_every: int = Field(default=25, ge=0)
 
-    cooldown: float = 2.0
+    cooldown: float = Field(default=2.0, ge=0)
+
+    @field_validator("host")
+    @classmethod
+    def _normalise_host(cls, value: str) -> str:
+        value = value.strip().rstrip("/")
+        if not value:
+            raise ValueError("host must not be empty")
+        if "://" not in value:
+            value = "http://" + value
+        return value
 
 
 class ConvertRequest(BaseModel):
@@ -104,12 +115,12 @@ class ConvertRequest(BaseModel):
 
 
 class UpdateConfigRequest(BaseModel):
-    frames_per_led: Optional[int] = None
-    transition_ms: Optional[int] = None
-    prelight_delay: Optional[float] = None
-    capture_delay: Optional[float] = None
-    postlight_delay: Optional[float] = None
-    min_brightness: Optional[float] = None
+    frames_per_led: Optional[int] = Field(default=None, ge=1)
+    transition_ms: Optional[int] = Field(default=None, ge=0)
+    prelight_delay: Optional[float] = Field(default=None, ge=0)
+    capture_delay: Optional[float] = Field(default=None, ge=0)
+    postlight_delay: Optional[float] = Field(default=None, ge=0)
+    min_brightness: Optional[float] = Field(default=None, ge=0, le=255)
     skip_dim_leds: Optional[bool] = None
 
 
@@ -122,8 +133,12 @@ class ResolveLedRequest(BaseModel):
     """
 
     skip: bool = False
-    norm_x: Optional[float] = None  # horizontal 0-1
-    norm_y: Optional[float] = None  # vertical   0-1
+    # LED the client is answering for; if given and it no longer matches the
+    # pending LED (stale prompt), the request is rejected instead of being
+    # applied to the next LED.
+    led: Optional[int] = None
+    norm_x: Optional[float] = Field(default=None, ge=0, le=1)  # horizontal 0-1
+    norm_y: Optional[float] = Field(default=None, ge=0, le=1)  # vertical   0-1
 
 
 # Live reference to the active MappingConfig so it can be patched mid-run
@@ -139,6 +154,7 @@ STATE = {
     "finished_at": None,
     "points_captured": 0,
     "waiting_led": None,  # set when status == "waiting_input"
+    "camera_index": None,  # camera used by the current/last run
 }
 
 
@@ -182,7 +198,22 @@ def _append_mapping_entry(entry: Dict[str, float]):
         writer.writerow(entry)
 
 
+def _detection_gray(frame):
+    """Grayscale + blur exactly as the mapper does before measuring brightness.
+
+    The mask preview and the Auto-brightness peak must use the same signal as
+    ``collect_brightest_points`` so the threshold the user picks is the one the
+    mapper actually compares against.
+    """
+    gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
+    return cv2.GaussianBlur(gray, DETECTION_BLUR_KERNEL, 0)
+
+
 _CAMERA_OPEN_TIMEOUT = 3.0  # seconds per camera index before declaring it unavailable
+
+
+class CameraBusyError(RuntimeError):
+    """Raised when a different camera is requested while mapping is active."""
 
 
 class CameraManager:
@@ -286,12 +317,20 @@ class CameraManager:
 
 _cam_mgr: Optional[CameraManager] = None
 _cam_mgr_lock = threading.Lock()
+# Camera index owned by an active mapping run (None when idle). While set, no
+# other camera index may replace the shared manager, otherwise the run would
+# silently lose its frame source.
+_MAPPING_CAMERA: Optional[int] = None
 
 
 def _get_cam_mgr(camera_index: int) -> CameraManager:
     """Return the active CameraManager, (re)creating it if needed."""
     global _cam_mgr
     with _cam_mgr_lock:
+        if _MAPPING_CAMERA is not None and camera_index != _MAPPING_CAMERA:
+            raise CameraBusyError(
+                f"Camera {_MAPPING_CAMERA} is in use by an active mapping run"
+            )
         if _cam_mgr is None or _cam_mgr.camera_index != camera_index or not _cam_mgr.is_alive():
             if _cam_mgr is not None:
                 _cam_mgr.release()
@@ -573,13 +612,29 @@ def _mapping_thread(config: MappingConfig, stop_event: threading.Event):
 
     except (MappingError, Exception) as exc:  # pylint: disable=broad-except
 
-        RESULT = None
-
-        _update_state(status="error", message=str(exc), finished_at=time.time())
+        if stop_event.is_set():
+            # The operator pressed Stop (e.g. while WLED was unreachable); the
+            # exception is just how the run unwound. Report it as stopped and
+            # keep what was captured.
+            with STATE_LOCK:
+                entries = list(LIVE_POINTS)
+            RESULT = MappingResult(entries=entries, stopped=True)
+            _update_state(
+                status="stopped",
+                message="Capture stopped",
+                finished_at=time.time(),
+                current=len(entries),
+            )
+        else:
+            RESULT = None
+            _update_state(status="error", message=str(exc), finished_at=time.time())
     finally:
         stop_event.clear()
         with _ACTIVE_CONFIG_LOCK:
             _ACTIVE_CONFIG = None
+        global _MAPPING_CAMERA
+        with _cam_mgr_lock:
+            _MAPPING_CAMERA = None
 
 
 @app.post("/api/map")
@@ -597,6 +652,8 @@ def start_mapping(req: MapRequest):
                 "message": "Launching capture...",
                 "current": 0,
                 "total": req.led_count,
+                "camera_index": req.camera_index,
+                "waiting_led": None,
                 "started_at": None,
                 "finished_at": None,
                 "points_captured": 0,
@@ -613,17 +670,40 @@ def start_mapping(req: MapRequest):
         _WLED_RETRY_EVENT.clear()
 
     mapping_data = req.model_dump()
+    camera_index = mapping_data["camera_index"]
+    global _MAPPING_CAMERA
+    # Claim the camera before acquiring the manager so no concurrent preview
+    # request for another index can swap it out in between.
+    with _cam_mgr_lock:
+        _MAPPING_CAMERA = camera_index
     try:
-        mgr = _get_cam_mgr(mapping_data["camera_index"])
-        # Build a stateful closure that always waits for a frame newer than the
-        # last one it returned, so stale/repeated frames never reach the mapper.
-        last_seq: List[int] = [mgr.get_seq()]
-        def _fresh_frame():
-            frame, new_seq = mgr.read_frame_after(last_seq[0])
-            last_seq[0] = new_seq
-            return frame
-        mapping_data["frame_source"] = _fresh_frame
+        mgr = _get_cam_mgr(camera_index)
     except RuntimeError:
+        mgr = None
+        with _cam_mgr_lock:
+            _MAPPING_CAMERA = None
+    if mgr is not None:
+        # Stateful closure that always waits for a frame newer than the last
+        # one it returned, so stale/repeated frames never reach the mapper.
+        # It resolves the manager on every call, so if the pump dies (camera
+        # unplugged / glitch) a fresh manager is created instead of the run
+        # reading from a dead one forever.
+        state = {"mgr": mgr, "seq": mgr.get_seq()}
+
+        def _fresh_frame():
+            try:
+                current = _get_cam_mgr(camera_index)
+            except RuntimeError as exc:
+                raise MappingError(f"Camera {camera_index} unavailable: {exc}") from exc
+            if current is not state["mgr"]:
+                state["mgr"] = current
+                state["seq"] = current.get_seq()
+            frame, new_seq = current.read_frame_after(state["seq"])
+            state["seq"] = new_seq
+            return frame
+
+        mapping_data["frame_source"] = _fresh_frame
+    else:
         mapping_data["frame_source"] = None  # fall back to opening own camera
     # Attach the manual-override callback unless the user chose "skip dim LEDs"
     # automatically (in that case, no manual intervention is desired).
@@ -669,17 +749,19 @@ def get_cameras(max_index: int = CAMERA_SCAN_LIMIT):
 @app.get("/api/camera_preview/{camera_index}")
 def camera_preview(camera_index: int, width: int = 640):
 
-    cap = _try_open_camera_timed(camera_index)
+    # Use the shared manager: opening a second handle on a camera that is
+    # already streaming corrupts the active capture on Windows (MSMF/DSHOW).
+    try:
+        mgr = _get_cam_mgr(camera_index)
+    except CameraBusyError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except RuntimeError as exc:
+        raise HTTPException(status_code=404, detail="Camera not available") from exc
 
-    if cap is None:
-
-        raise HTTPException(status_code=404, detail="Camera not available")
-
-    success, frame = cap.read()
-
-    cap.release()
-
-    if not success or frame is None:
+    frame = mgr.read_frame()
+    if frame is None:
+        frame, _ = mgr.read_frame_after(0, timeout=3.0)  # seq 0 == no frame yet
+    if frame is None:
 
         raise HTTPException(status_code=500, detail="Failed to capture frame")
 
@@ -714,7 +796,7 @@ def _apply_brightness_mask(frame, threshold: int):
     Pixels at or above the threshold are returned unchanged so the viewer can
     see at a glance which areas will register as bright LEDs.
     """
-    gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
+    gray = _detection_gray(frame)
     _, bright_mask = cv2.threshold(gray, max(0, threshold - 1), 255, cv2.THRESH_BINARY)
     dim_mask = cv2.bitwise_not(bright_mask)
     # Build a darkened + red-tinted version for dim pixels
@@ -786,22 +868,28 @@ def camera_peak_brightness(camera_index: int):
     """Return the brightest pixel value in the latest camera frame."""
     try:
         mgr = _get_cam_mgr(camera_index)
+    except CameraBusyError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
     except RuntimeError as exc:
-        raise HTTPException(status_code=404, detail=str(exc))
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
     frame = mgr.read_frame()
     if frame is None:
+        # Manager may have just been created; give the pump a moment.
+        frame, _ = mgr.read_frame_after(0, timeout=3.0)  # seq 0 == no frame yet
+    if frame is None:
         raise HTTPException(status_code=503, detail="No frame available")
-    gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
-    peak = int(gray.max())
-    return {"peak": peak}
+    _, max_val, _, _ = cv2.minMaxLoc(_detection_gray(frame))
+    return {"peak": int(round(max_val))}
 
 
 @app.get("/api/camera_stream/{camera_index}")
 def camera_stream(camera_index: int, width: int = 640):
     try:
         mgr = _get_cam_mgr(camera_index)
+    except CameraBusyError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
     except RuntimeError as exc:
-        raise HTTPException(status_code=404, detail=str(exc))
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
     target_width = max(160, min(width, 1280))
     return StreamingResponse(
         _mjpeg_frames(mgr, target_width),
@@ -821,8 +909,10 @@ def camera_mask_stream(camera_index: int, width: int = 640, threshold: int = 200
     """
     try:
         mgr = _get_cam_mgr(camera_index)
+    except CameraBusyError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
     except RuntimeError as exc:
-        raise HTTPException(status_code=404, detail=str(exc))
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
     target_width = max(160, min(width, 1280))
     thr = max(0, min(threshold, 255))
     processor = lambda f: _apply_brightness_mask(f, thr)  # noqa: E731
@@ -900,12 +990,14 @@ def update_config(req: UpdateConfigRequest):
 def resolve_led(req: ResolveLedRequest):
     """Resolve a waiting_input pause.
 
-    Send ``{"skip": true}`` to skip the LED, or provide ``click_x``/``click_y``
-    (pixel position inside the 640-px-wide MJPEG preview image) to place it.
+    Send ``{"skip": true}`` to skip the LED, or provide ``norm_x``/``norm_y``
+    (0-1 position inside the preview image) to place it.
     """
     with _OVERRIDE_LOCK:
         if not _OVERRIDE_PENDING.get("active"):
             raise HTTPException(status_code=409, detail="No LED override pending")
+        if req.led is not None and req.led != _OVERRIDE_PENDING.get("led"):
+            raise HTTPException(status_code=409, detail="Stale LED override")
 
         if req.skip or req.norm_x is None or req.norm_y is None:
             _OVERRIDE_PENDING["decision"] = None  # None → skip
